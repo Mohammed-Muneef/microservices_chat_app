@@ -1,0 +1,292 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15
+    container_name: realtime_chat_postgres
+    environment:
+      POSTGRES_DB: realtime_chat
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: password
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    networks:
+      - chat_network
+    restart: unless-stopped
+
+  # Redis Cache
+  redis:
+    image: redis:7-alpine
+    container_name: realtime_chat_redis
+    command: redis-server --appendonly yes
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - chat_network
+    restart: unless-stopped
+
+  # RabbitMQ Message Broker
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: realtime_chat_rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    ports:
+      - "5672:5672"   # AMQP port
+      - "15672:15672" # Management UI
+    volumes:
+      - rabbitmq_data:/var/lib/rabbitmq
+    networks:
+      - chat_network
+    restart: unless-stopped
+
+  # MinIO Object Storage
+  minio:
+    image: minio/minio:latest
+    container_name: realtime_chat_minio
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"   # API port
+      - "9001:9001"   # Console port
+    volumes:
+      - minio_data:/data
+    networks:
+      - chat_network
+    restart: unless-stopped
+
+  # Chat Service (FastAPI + WebSocket)
+  chat_service:
+    build:
+      context: ./chat_service
+      dockerfile: Dockerfile
+    container_name: realtime_chat_service
+    environment:
+      DATABASE_URL: postgresql://postgres:password@postgres:5432/realtime_chat
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+    ports:
+      - "8000:8000"
+    depends_on:
+      - postgres
+      - redis
+      - rabbitmq
+      - minio
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./chat_service:/app
+      - ./common:/app/common
+    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+
+  # Message Router Service
+  message_router:
+    build:
+      context: ./message_router
+      dockerfile: Dockerfile
+    container_name: realtime_chat_router
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      REDIS_URL: redis://redis:6379
+    ports:
+      - "8001:8001"
+    depends_on:
+      - rabbitmq
+      - redis
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./message_router:/app
+      - ./common:/app/common
+
+  # Delivery Service
+  delivery_service:
+    build:
+      context: ./delivery_service
+      dockerfile: Dockerfile
+    container_name: realtime_chat_delivery
+    environment:
+      DATABASE_URL: postgresql://postgres:password@postgres:5432/realtime_chat
+      REDIS_URL: redis://redis:6379
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+    ports:
+      - "8002:8002"
+    depends_on:
+      - postgres
+      - redis
+      - rabbitmq
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./delivery_service:/app
+      - ./common:/app/common
+
+  # AI Services
+  moderation_service:
+    build:
+      context: ./ai_services/moderation_service
+      dockerfile: Dockerfile
+    container_name: realtime_chat_moderation
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      AZURE_CONTENT_MODERATOR_KEY: ${AZURE_CONTENT_MODERATOR_KEY}
+      AZURE_CONTENT_MODERATOR_ENDPOINT: ${AZURE_CONTENT_MODERATOR_ENDPOINT}
+    depends_on:
+      - rabbitmq
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./ai_services/moderation_service:/app
+      - ./common:/app/common
+
+  sentiment_service:
+    build:
+      context: ./ai_services/sentiment_service
+      dockerfile: Dockerfile
+    container_name: realtime_chat_sentiment
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    depends_on:
+      - rabbitmq
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./ai_services/sentiment_service:/app
+      - ./common:/app/common
+
+  smart_reply_service:
+    build:
+      context: ./ai_services/smart_reply_service
+      dockerfile: Dockerfile
+    container_name: realtime_chat_smart_reply
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    depends_on:
+      - rabbitmq
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./ai_services/smart_reply_service:/app
+      - ./common:/app/common
+
+  translator_service:
+    build:
+      context: ./ai_services/translator_service
+      dockerfile: Dockerfile
+    container_name: realtime_chat_translator
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    depends_on:
+      - rabbitmq
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./ai_services/translator_service:/app
+      - ./common:/app/common
+
+  summarizer_service:
+    build:
+      context: ./ai_services/summarizer_service
+      dockerfile: Dockerfile
+    container_name: realtime_chat_summarizer
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    depends_on:
+      - rabbitmq
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./ai_services/summarizer_service:/app
+      - ./common:/app/common
+
+  whisper_service:
+    build:
+      context: ./ai_services/whisper_service
+      dockerfile: Dockerfile
+    container_name: realtime_chat_whisper
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      OPENAI_API_KEY: ${OPENAI_API_KEY}
+    depends_on:
+      - rabbitmq
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./ai_services/whisper_service:/app
+      - ./common:/app/common
+
+  # Media Services
+  image_service:
+    build:
+      context: ./media_services/image_service
+      dockerfile: Dockerfile
+    container_name: realtime_chat_image
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+    depends_on:
+      - rabbitmq
+      - minio
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./media_services/image_service:/app
+      - ./common:/app/common
+
+  audio_service:
+    build:
+      context: ./media_services/audio_service
+      dockerfile: Dockerfile
+    container_name: realtime_chat_audio
+    environment:
+      RABBITMQ_URL: amqp://guest:guest@rabbitmq:5672/
+      MINIO_ENDPOINT: minio:9000
+      MINIO_ACCESS_KEY: minioadmin
+      MINIO_SECRET_KEY: minioadmin
+    depends_on:
+      - rabbitmq
+      - minio
+    networks:
+      - chat_network
+    restart: unless-stopped
+    volumes:
+      - ./media_services/audio_service:/app
+      - ./common:/app/common
+
+networks:
+  chat_network:
+    driver: bridge
+
+volumes:
+  postgres_data:
+  redis_data:
+  rabbitmq_data:
+  minio_data:
